@@ -1,0 +1,94 @@
+<!doctype html><html lang="zh"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>4D 趋势分析</title>
+<style>
+:root{--bg:#eef2f1;--c:#fff;--t:#122b2a;--m:#587270;--a:#0b6e69;--g:#e7b53c}
+@media(prefers-color-scheme:dark){:root{--bg:#0e1d1d;--c:#173030;--t:#e6f1ef;--m:#93b0ad;--a:#2aa59d}}
+body{margin:0;background:var(--bg);color:var(--t);font:15px/1.6 system-ui,sans-serif;padding:14px;max-width:560px;margin:auto}
+h1{font-size:21px;margin:4px 0}h2{font-size:16px;margin:0 0 6px}p{margin:6px 0;color:var(--m)}
+.g{display:grid;grid-template-columns:1fr 1fr;gap:8px}button{font:inherit;padding:11px;border:0;border-radius:10px;background:var(--a);color:#fff}
+section{background:var(--c);border-radius:12px;padding:12px;margin-top:12px;overflow-x:auto}
+.n{display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #8884;padding:6px 0}.n b{font-size:34px;letter-spacing:8px;color:var(--g)}
+table{width:100%;border-collapse:collapse;font-size:13px}td,th{padding:4px;text-align:left;border-bottom:1px solid #8883;white-space:nowrap}
+textarea{width:100%;height:70px;box-sizing:border-box}
+</style>
+<h1>4D 号码趋势分析</h1><p>开奖是随机的，推荐号码只是统计参考，不能保证中奖。请量力而为。</p>
+<div class="g" id="menu"></div><p id="msg">请选择彩种。</p><div id="out"></div>
+<section><h2>接口抓不到时，手动导入</h2><p>选好彩种后，把接口返回的 JSON（或缓存的 CSV）粘贴到这里。</p><textarea id="raw"></textarea><button onclick="manual()">分析粘贴的数据</button></section>
+<script>
+const MIN_DRAWS=30,LIMIT=30,OPERATORS=[['万能 Magnum','magnum'],['大马彩 Da Ma Cai','damacai'],['Sports Toto','toto'],['新加坡 4D','sg'],['9 Lotto','9lotto'],['GD Lotto','gd']];
+const $=id=>document.getElementById(id),D=[0,1,2,3,4,5,6,7,8,9],P=[0,1,2,3];
+const get=k=>{try{return localStorage.getItem(k)}catch(e){return null}},set=(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}};
+let cur=null,busy=0;
+const url=c=>`https://4dlivetoday.com/api/v1/operators/${c}?limit=${LIMIT}`;
+function choose_operator(n){const o=OPERATORS[n-1];if(!o)return null;return{name:o[0],code:o[1],url:url(o[1])}}
+async function fetch_draws(u){let err;for(let i=0;i<4;i++){const c=new AbortController,t=setTimeout(()=>c.abort(),10000);try{const r=await fetch(u,{signal:c.signal});if(!r.ok)throw Error('状态码 '+r.status);return await r.json()}catch(e){err=e}finally{clearTimeout(t)}}throw err}
+const pad=x=>{const s=String(x&&typeof x=='object'?x.number??x.value??'':x).trim();return /^\d{1,4}$/.test(s)?s.padStart(4,'0'):null};
+const list=v=>(Array.isArray(v)?v:typeof v=='string'?v.split(/[\s,|]+/):v&&typeof v=='object'?Object.values(v):[]).map(pad).filter(x=>x);
+function parse_draws(json){const out=[];(function walk(o,date){if(!o||typeof o!='object')return;
+ let d=date,a=[],b=[],c=[],s=[],k;const flat={};
+ (function f(x,depth){for(k in x){const v=x[k],key=k.toLowerCase().replace(/[^a-z0-9]/g,'');flat[key]=v;if(depth<1&&/^(results?|prizes?|data|numbers)$/.test(key)&&v&&!Array.isArray(v)&&typeof v=='object')f(v,depth+1)}})(o,0);
+ for(k in flat){const v=flat[k];if(/date/.test(k)&&/\d{4}|\d\d\D\d\d/.test(v))d=String(v).slice(0,10);
+  else if(/^(first|1st|prize1|firstprize|p1)/.test(k))a=[pad(v)];else if(/^(second|2nd|prize2|p2)/.test(k))b=[pad(v)];else if(/^(third|3rd|prize3|p3)/.test(k))c=[pad(v)];
+  else if(/special|starter/.test(k))s=list(v);}
+ let cons=[];for(k in flat)if(/consol/.test(k))cons=list(flat[k]);
+ if(a[0]&&b[0]&&c[0]){out.push({date:d||'?',nums:[a[0],b[0],c[0],...s,...cons],ns:s.length});return}
+ Object.values(o).forEach(v=>walk(v,d))})(json);
+ const iso=s=>{const m=s.match(/^(\d\d)\D(\d\d)\D(\d{4})/);return m?`${m[3]}-${m[2]}-${m[1]}`:s};
+ out.forEach(x=>x.date=iso(x.date));return out.sort((x,y)=>x.date.localeCompare(y.date)).slice(-LIMIT)}
+const flatten_draws=ds=>ds.flatMap(d=>d.nums.map((n,i)=>[d.date,i<3?['头奖','二奖','三奖'][i]:i<3+(d.ns??10)?'特别奖':'安慰奖',n]));
+function cache_draws(code,ds){if(ds){set('csv_'+code,ds.map(d=>[d.date,d.ns,...d.nums].join(',')).join('\n'));return ds}return from_csv(get('csv_'+code)||'')}
+const from_csv=t=>t.trim().split('\n').filter(x=>x).map(l=>{const[date,ns,...nums]=l.trim().split(',');return{date,ns:+ns,nums}});
+const to_arr=d=>d.nums.map(n=>[...n].map(Number));
+function validate_draws(ds){const e=[];if(ds.length<MIN_DRAWS)e.push(`只有 ${ds.length} 期，至少需要 ${MIN_DRAWS} 期`);
+ ds.forEach((d,i)=>{if(d.nums.length!=23)e.push(`${d.date} 有 ${d.nums.length} 个号码（应为 23）`);if(!d.nums.every(n=>/^\d{4}$/.test(n)))e.push(d.date+' 号码格式错误');if(isNaN(Date.parse(d.date)))e.push('日期无效 '+d.date);
+ if(i){const g=(Date.parse(d.date)-Date.parse(ds[i-1].date))/864e5;if(g==0)e.push('日期重复 '+d.date);if(g>10)e.push(`${ds[i-1].date} 至 ${d.date} 疑似缺期`)}});return e.slice(0,5)}
+function weighted_freq(h){const f=P.map(()=>Array(10).fill(0));let tot=0;h.forEach((d,i)=>{const w=(i+1)/23;tot+=i+1;to_arr(d).forEach(r=>r.forEach((x,p)=>f[p][x]+=w))});return f.map(r=>r.map(v=>v/tot))}
+function gap_table(h){return P.map(p=>D.map(x=>{let g=0;for(let i=h.length-1;i>=0;i--,g++)if(h[i].nums.some(n=>+n[p]==x))break;return g}))}
+const sum=n=>[...n].reduce((a,x)=>a+ +x,0),odd=n=>[...n].filter(x=>x%2).length;
+function structure_profile(h){const a=h.flatMap(d=>d.nums),s=a.map(sum).sort((x,y)=>x-y),o=[0,0,0,0,0];a.forEach(n=>o[odd(n)]++);return{lo:s[s.length*.1|0],hi:s[s.length*.9|0],odd:o.map(v=>v/a.length)}}
+const overlap=(a,b)=>P.filter(p=>a[p]==b[p]).length;
+const order=(row)=>D.slice().sort((a,b)=>row[b]-row[a]);
+function components(h){const f=weighted_freq(h),s=structure_profile(h),g=gap_table(h),all=h.flatMap(d=>d.nums),top=f.map(r=>order(r).slice(0,5));let c=[''];top.forEach(t=>c=c.flatMap(x=>t.map(y=>x+y)));
+ const raw=c.map(n=>({n,t:P.reduce((a,p)=>a+f[p][n[p]],0),r:(sum(n)>=s.lo&&sum(n)<=s.hi?.5:0)+s.odd[odd(n)]-P.reduce((a,p)=>a+g[p][n[p]],0)/40,u:-all.filter(m=>overlap(n,m)>=3).length}));
+ for(const k of['r','t','u']){const v=raw.map(x=>x[k]),lo=Math.min(...v),d=Math.max(...v)-lo||1;raw.forEach(x=>x[k]=(x[k]-lo)/d)}return raw}
+const distinct3=a=>{const o=[];for(const n of a){if(o.every(m=>overlap(n,m)<3))o.push(n);if(o.length==3)break}return o};
+function pick_top3(cs,w=[.4,.35,.25]){const r=cs.map(x=>[x.n,w[0]*x.r+w[1]*x.t+w[2]*x.u]).sort((a,b)=>b[1]-a[1]).slice(0,cs.length/4|0);return distinct3(r.map(x=>x[0]))}
+function rng(seed){let a=[...seed].reduce((h,c)=>h*31+c.charCodeAt(0)|0,7);return()=>{a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t^=t+Math.imul(t^t>>>7,61|t);return((t^t>>>14)>>>0)/4294967296}}
+const rnd=r=>String(r()*10000|0).padStart(4,'0');
+const byRank=rows=>{const o=rows.map(order);return[0,1,2].map(k=>o.map(x=>x[k]).join(''))};
+const pool=(h,r,n,score)=>distinct3(Array.from({length:n},()=>rnd(r)).map(x=>[x,score(x)]).sort((a,b)=>b[1]-a[1]).map(x=>x[0]));
+const S={
+'热号':h=>byRank(weighted_freq(h)),
+'冷号':h=>byRank(gap_table(h)),
+'重复上期':h=>h.at(-1).nums.slice(0,3),
+'最独特':(h,r)=>{const all=h.flatMap(d=>d.nums);return pool(h,r,300,x=>-all.reduce((a,m)=>a+(overlap(x,m)>=2),0))},
+'均衡结构':(h,r)=>pool(h,r,600,x=>(new Set(x).size==4?100:0)-Math.abs(sum(x)-18)-5*Math.abs(odd(x)-2)),
+'趋势分':h=>{const f=weighted_freq(h);return pick_top3(components(h),[0,1,0])},
+'三维评分':(h,r,cs)=>pick_top3(cs),
+'随机对照':(h,r)=>[rnd(r),rnd(r),rnd(r)]};
+const share_of=(picks,d)=>{let k=0;picks.forEach(a=>d.nums.forEach(b=>k+=overlap(a,b)));return k/(picks.length*d.nums.length*4)};
+function hit_any_prize(n,d){const r=flatten_draws([d]).find(x=>x[2]==n);return r?r[1]:null}
+function walk_forward(ds){const res={},steps=[];for(const k in S)res[k]=[];for(let i=10;i<ds.length;i++){const h=ds.slice(0,i),cs=components(h),r=rng(ds[i-1].date);steps.push({cs,d:ds[i]});for(const k in S)res[k].push(S[k](h,r,cs))}return{res,steps}}
+const mean=a=>a.reduce((x,y)=>x+y,0)/a.length,q95=a=>a.sort((x,y)=>x-y)[a.length*.95|0];
+function null_random(ds){const r=rng('null');return q95(Array.from({length:3000},()=>mean(ds.map(d=>share_of([rnd(r),rnd(r),rnd(r)],d)))))}
+function time_shuffle(M){const r=rng('shuf');return q95(Array.from({length:1000},()=>{const j=M.map((_,i)=>i);for(let i=j.length-1;i;i--){const k=r()*(i+1)|0;[j[i],j[k]]=[j[k],j[i]]}return mean(M.map((row,i)=>row[j[i]]))}))}
+function tournament(wf){const ds=wf.steps.map(s=>s.d),base=null_random(ds),h=ds.length>>1;return Object.entries(wf.res).map(([name,pr])=>{const M=pr.map(p=>ds.map(d=>share_of(p,d))),v=M.map((r,i)=>r[i]),m=mean(v),t=[m>base,m>time_shuffle(M),mean(v.slice(0,h))>.1&&mean(v.slice(h))>.1];return{name,m,t,ok:t.every(x=>x)}})}
+function weight_grid(steps){const g=[[.4,.35,.25]];for(let a=0;a<=10;a++)for(let b=0;a+b<=10;b++)g.push([a/10,b/10,(10-a-b)/10]);const h=steps.length>>1,ev=(w,s)=>mean(s.map(x=>share_of(pick_top3(x.cs,w),x.d)));let best=g[0],bv=-1;for(const w of g){const v=ev(w,steps.slice(0,h));if(v>bv){bv=v;best=w}}return{n:g.length,best,train:bv,test:ev(best,steps.slice(h))}}
+function perms(n){const c={};[...n].forEach(x=>c[x]=(c[x]||0)+1);const f=k=>k<2?1:k*f(k-1);return Object.values(c).reduce((a,k)=>a/f(k),24)}
+function log_and_score(code,ds,picks){let L=[];try{L=JSON.parse(get('log')||'[]')}catch(e){}
+ L.forEach(x=>{if(x.code!=code||x.result)return;const d=ds.find(d=>d.date>x.base);if(d){x.draw=d.date;x.result=x.picks.map(n=>hit_any_prize(n,d)||'未中').join(' / ')}});
+ const base=ds.at(-1).date;if(!L.some(x=>x.code==code&&x.base==base))L.push({code,base,picks});set('log',JSON.stringify(L.slice(-300)));return L.filter(x=>x.code==code).reverse()}
+const table=(h,r)=>`<table><tr>${h.map(x=>`<th>${x}`).join('')}${r.map(a=>'<tr>'+a.map(x=>`<td>${x}`).join('')).join('')}</table>`,box=(t,b)=>`<section><h2>${t}</h2>${b}</section>`,pc=x=>(x*100).toFixed(1)+'%';
+function analyze(o,ds,note){const err=validate_draws(ds);if(err.length){$('msg').textContent=note+'质检不通过，已停止：'+err.join('；');return}
+ cache_draws(o.code,ds);const wf=walk_forward(ds),T=tournament(wf),W=weight_grid(wf.steps),picks=pick_top3(components(ds)),log=log_and_score(o.code,ds,picks),ok=T.filter(x=>x.ok);
+ $('msg').textContent=`${note}${o.name}：${ds.length} 期（最新 ${ds.at(-1).date}），共 ${flatten_draws(ds).length} 个号码，质检通过。`;
+ $('out').innerHTML=box('下期参考号码（三维评分）',picks.map(n=>`<div class="n"><b>${n}</b><span>${perms(n)} 种排列</span></div>`).join('')+`<p>${ok.length?'通过三关的策略：'+ok.map(x=>x.name+'（'+S[x.name](ds,rng(ds.at(-1).date),components(ds)).join('、')+'）').join('；'):'没有策略通过三关检验，以上号码和随机选号没有可证实的差别。'}</p>`)
+ +box('策略淘汰赛',table(['策略','位置命中','胜随机','胜错配','稳定','结果'],T.map(x=>[x.name,pc(x.m),...x.t.map(v=>v?'✓':'✗'),x.ok?'存活':'淘汰']))+'<p>随机期望 10%。同时测 8 个策略，偶尔有一个靠运气过关也很正常。</p>')
+ +box('权重遍历',`<p>${W.n} 组中前半段最优：风险/趋势/独特 = ${W.best.join(' / ')}。前半段 ${pc(W.train)}，后半段 ${pc(W.test)}。</p>`)
+ +box('实盘记录（本彩种）',table(['依据期','推荐','开奖日','结果'],log.map(x=>[x.base,x.picks.join(' '),x.draw||'待开奖',x.result||'-'])))}
+async function main(n){const o=choose_operator(n);if(!o||busy)return;busy=1;cur=o;$('out').innerHTML='';$('msg').textContent='正在抓取并分析 '+o.name+'…';
+ try{let ds,note='';try{ds=parse_draws(await fetch_draws(o.url));if(!ds.length)throw Error('无法识别数据格式')}catch(e){ds=cache_draws(o.code);note=`接口失败（${e.message}），`;if(!ds.length){$('msg').textContent=note+'也没有缓存。请用下方手动导入。';return}note+='改用缓存。'}
+ analyze(o,ds,note)}catch(e){$('msg').textContent='出错：'+e.message}finally{busy=0}}
+function manual(){if(!cur){$('msg').textContent='请先点一个彩种。';return}const t=$('raw').value.trim();try{analyze(cur,/^[\[{]/.test(t)?parse_draws(JSON.parse(t)):from_csv(t),'手动导入。')}catch(e){$('msg').textContent='数据读不出来，请确认复制完整。'}}
+OPERATORS.forEach((o,i)=>{const b=document.createElement('button');b.textContent=`${i+1}. ${o[0]}`;b.onclick=()=>main(i+1);$('menu').append(b)});
+onkeydown=e=>{if(e.target.id!='raw'&&/^[1-6]$/.test(e.key))main(+e.key)};
+</script></html>
